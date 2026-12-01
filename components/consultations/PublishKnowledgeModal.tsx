@@ -1,10 +1,18 @@
 "use client";
 
 import type { Article, Crop, PestDisease } from "@/lib/db/repository";
-import { BookOpen, Bug, LoaderCircle, Upload, X } from "lucide-react";
+import { BookOpen, Bug, LoaderCircle, Sparkles, Upload, X } from "lucide-react";
 import type { FormEvent } from "react";
 import { useState } from "react";
 import { parseGuideSteps, serializeGuideSteps } from "@/lib/knowledge/guide-content";
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item: unknown) => typeof item === "string");
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 interface PublishKnowledgeModalProps {
   isOpen: boolean;
@@ -73,6 +81,7 @@ export default function PublishKnowledgeModal({
     };
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState("");
 
   if (!isOpen) return null;
@@ -82,14 +91,139 @@ export default function PublishKnowledgeModal({
   const isAdmin = userRole === "admin";
 
   function closeModal() {
-    if (isSubmitting) return;
+    if (isSubmitting || isGenerating) return;
     setForm(initialForm);
     setError("");
     onClose();
   }
 
+  async function handleAiAutofill() {
+    const classification =
+      form.pest_type === "__custom__" ? form.custom_pest_type.trim() : form.pest_type.trim();
+    if (isPestEntry && (!form.name.trim() || !classification)) {
+      setError("Enter a pest or disease name and classification before using AI autofill.");
+      return;
+    }
+    if (!isPestEntry && (!form.title.trim() || !form.category.trim())) {
+      setError("Enter a title and topic before using AI autofill.");
+      return;
+    }
+
+    const hasGeneratedContent = isPestEntry
+      ? Boolean(form.symptoms.trim() || form.prevention.trim() || form.treatment.trim())
+      : isGuideEntry
+        ? Boolean(form.summary.trim() || form.steps.some((step) => step.trim()) || form.evidence_note.trim())
+        : Boolean(form.summary.trim() || form.body.trim() || form.evidence_note.trim());
+    if (
+      hasGeneratedContent &&
+      !window.confirm("AI autofill will replace the current generated content fields. Continue?")
+    ) {
+      return;
+    }
+
+    setError("");
+    setIsGenerating(true);
+    try {
+      const requestDetails = isPestEntry
+        ? {
+            kind,
+            name: form.name,
+            classification,
+            crop: crops.find((crop) => crop.id === form.crop_id)?.name ?? "",
+          }
+        : {
+            kind,
+            title: form.title,
+            category: form.category,
+            guidance: form.summary,
+          };
+      const response = await fetch("/api/research/compose", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(requestDetails),
+      });
+      const data: unknown = await response.json();
+      if (!response.ok) {
+        const message =
+          typeof data === "object" &&
+          data !== null &&
+          "error" in data &&
+          typeof data.error === "string"
+            ? data.error
+            : "Unable to generate an AI draft.";
+        throw new Error(message);
+      }
+      if (!isRecord(data) || !isRecord(data.draft)) {
+        throw new Error("Gemini returned an incomplete draft. Please try again.");
+      }
+
+      const draft = data.draft;
+      if (isPestEntry) {
+        const symptoms = draft.symptoms;
+        const prevention = draft.prevention;
+        const treatment = draft.treatment;
+        if (
+          typeof symptoms !== "string" ||
+          typeof prevention !== "string" ||
+          typeof treatment !== "string"
+        ) {
+          throw new Error("Gemini returned an incomplete pest or disease draft. Please try again.");
+        }
+        setForm((current) => ({
+          ...current,
+          symptoms,
+          prevention,
+          treatment,
+        }));
+      } else if (isGuideEntry) {
+        const summary = draft.summary;
+        const steps = draft.steps;
+        const evidenceNote = draft.evidence_note;
+        if (
+          typeof summary !== "string" ||
+          !isStringArray(steps) ||
+          typeof evidenceNote !== "string"
+        ) {
+          throw new Error("Gemini returned an incomplete guide draft. Please try again.");
+        }
+        setForm((current) => ({
+          ...current,
+          summary,
+          steps,
+          evidence_note: evidenceNote,
+        }));
+      } else {
+        const summary = draft.summary;
+        const body = draft.body;
+        const evidenceNote = draft.evidence_note;
+        if (
+          typeof summary !== "string" ||
+          typeof body !== "string" ||
+          typeof evidenceNote !== "string"
+        ) {
+          throw new Error("Gemini returned an incomplete article draft. Please try again.");
+        }
+        setForm((current) => ({
+          ...current,
+          summary,
+          body,
+          evidence_note: evidenceNote,
+        }));
+      }
+    } catch (generationError) {
+      setError(
+        generationError instanceof Error
+          ? generationError.message
+          : "Unable to generate an AI draft."
+      );
+    } finally {
+      setIsGenerating(false);
+    }
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isGenerating) return;
     setError("");
     setIsSubmitting(true);
 
@@ -218,11 +352,24 @@ export default function PublishKnowledgeModal({
           <button
             type="button"
             onClick={closeModal}
-            disabled={isSubmitting}
+            disabled={isSubmitting || isGenerating}
             aria-label="Close"
             className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 disabled:opacity-50"
           >
             <X size={20} />
+          </button>
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#f3faf6] p-3">
+          <p className="text-xs text-slate-600">AI drafts need review before you publish.</p>
+          <button
+            type="button"
+            onClick={() => void handleAiAutofill()}
+            disabled={isSubmitting || isGenerating}
+            className="inline-flex items-center gap-2 rounded-lg border border-[#16875f] px-3 py-2 text-xs font-bold text-[#16875f] hover:bg-[#e0f5eb] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {isGenerating ? <LoaderCircle size={15} className="animate-spin" /> : <Sparkles size={15} />}
+            {isGenerating ? "Generating..." : "Autofill with AI"}
           </button>
         </div>
 
@@ -233,6 +380,7 @@ export default function PublishKnowledgeModal({
         )}
 
         <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+          <fieldset disabled={isSubmitting || isGenerating} className="contents">
           {isPestEntry ? (
             <>
               <div className="grid gap-4 sm:grid-cols-2">
@@ -553,6 +701,7 @@ export default function PublishKnowledgeModal({
                     : "Publish Article"}
             </button>
           </div>
+          </fieldset>
         </form>
       </div>
     </div>

@@ -1,7 +1,7 @@
 "use client";
 
 import { Crop } from "@/lib/db/repository";
-import { BookOpen, Upload, X } from "lucide-react";
+import { BookOpen, LoaderCircle, Sparkles, Upload, X } from "lucide-react";
 import { useState } from "react";
 import type { ResearchPublication } from "@/lib/db/repository";
 
@@ -28,13 +28,76 @@ export default function PublishResearchModal({
   const [soilType, setSoilType] = useState(() => initialPublication?.soil_type || "");
   const [pdfUrl, setPdfUrl] = useState(() => initialPublication?.pdf_url || "");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState("");
   const isAdmin = userRole === "admin";
 
   if (!isOpen) return null;
 
+  async function handleAiAutofill() {
+    if (!title.trim() || !cropType) {
+      setError("Enter a study title and target crop type before using AI autofill.");
+      return;
+    }
+    if (
+      abstract.trim() &&
+      !window.confirm("AI autofill will replace the current abstract. Continue?")
+    ) {
+      return;
+    }
+
+    setError("");
+    setIsGenerating(true);
+    try {
+      const response = await fetch("/api/research/compose", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "research",
+          title,
+          crop: cropType,
+          soil: soilType,
+          existing_abstract: abstract,
+        }),
+      });
+      const data: unknown = await response.json();
+      if (!response.ok) {
+        const message =
+          typeof data === "object" &&
+          data !== null &&
+          "error" in data &&
+          typeof data.error === "string"
+            ? data.error
+            : "Unable to generate an AI draft.";
+        throw new Error(message);
+      }
+      if (
+        typeof data !== "object" ||
+        data === null ||
+        !("draft" in data) ||
+        typeof data.draft !== "object" ||
+        data.draft === null ||
+        !("abstract" in data.draft) ||
+        typeof data.draft.abstract !== "string"
+      ) {
+        throw new Error("Gemini returned an incomplete abstract draft. Please try again.");
+      }
+
+      setAbstract(data.draft.abstract);
+    } catch (generationError) {
+      setError(
+        generationError instanceof Error
+          ? generationError.message
+          : "Unable to generate an AI draft."
+      );
+    } finally {
+      setIsGenerating(false);
+    }
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (isGenerating) return;
     if (!title.trim() || !abstract.trim() || !cropType) {
       setError("Please fill out study title, abstract summary, and crop type.");
       return;
@@ -77,7 +140,11 @@ export default function PublishResearchModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
-      <div role="dialog" aria-modal="true" className="w-full max-w-xl rounded-2xl bg-white p-6 shadow-2xl sm:p-8">
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl sm:p-8"
+      >
         <div className="flex items-center justify-between border-b border-slate-100 pb-4">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#e0f5eb] text-[#16875f]">
@@ -90,14 +157,33 @@ export default function PublishResearchModal({
               <p className="text-xs text-slate-500">Contribute peer-reviewed agricultural findings.</p>
             </div>
           </div>
-          <button type="button" onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={isSubmitting || isGenerating}
+            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 disabled:opacity-50"
+          >
             <X size={20} />
           </button>
         </div>
 
         {error && <div className="mt-4 rounded-xl bg-[#fff5ef] p-3 text-sm text-[#9a3c20]">{error}</div>}
 
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#f3faf6] p-3">
+          <p className="text-xs text-slate-600">AI drafts need review; study methods and findings are not invented.</p>
+          <button
+            type="button"
+            onClick={() => void handleAiAutofill()}
+            disabled={isSubmitting || isGenerating}
+            className="inline-flex items-center gap-2 rounded-lg border border-[#16875f] px-3 py-2 text-xs font-bold text-[#16875f] hover:bg-[#e0f5eb] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {isGenerating ? <LoaderCircle size={15} className="animate-spin" /> : <Sparkles size={15} />}
+            {isGenerating ? "Generating..." : "Autofill with AI"}
+          </button>
+        </div>
+
         <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+          <fieldset disabled={isSubmitting || isGenerating} className="contents">
           <div>
             <label className="block text-xs font-bold uppercase tracking-wider text-slate-600">Study Title *</label>
             <input
@@ -173,13 +259,14 @@ export default function PublishResearchModal({
             </button>
             <button
               type="submit"
-              disabled={isSubmitting}
+              disabled={isSubmitting || isGenerating}
               className="inline-flex items-center gap-2 rounded-xl bg-[#16875f] px-6 py-2.5 text-xs font-bold text-white shadow-md hover:bg-[#064b3b] disabled:opacity-50"
             >
               <Upload size={16} />
               {isSubmitting ? "Saving..." : initialPublication ? "Update Research" : "Publish Research"}
             </button>
           </div>
+          </fieldset>
         </form>
       </div>
     </div>
