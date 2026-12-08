@@ -151,7 +151,7 @@ function LoginFormContent() {
                   <label htmlFor="password" className="block text-sm font-semibold text-[#1A201A]">
                     Password
                   </label>
-                  <a href="#forgot-password" className="text-xs font-semibold text-[#2D5A27] hover:underline">
+                  <a href="/forgot-password" className="text-xs font-semibold text-[#2D5A27] hover:underline">
                     Forgot password?
                   </a>
                 </div>
